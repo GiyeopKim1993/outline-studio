@@ -26,11 +26,23 @@
 .pdf-drop{display:flex;align-items:center;justify-content:center;margin-top:8px;border:1px dashed #b9cdf2;border-radius:8px;background:#fbfcff;height:38px;cursor:pointer;font-size:10px;font-weight:700;color:#4c5a70}
 .pdf-drop:hover{border-color:#8fa9ee;color:var(--blue);background:#f5f7ff}
 .pdf-drop input{display:none}
-.pdf-import-list{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:4px}
-.pdf-import-list li{display:flex;justify-content:space-between;gap:6px;font-size:9.5px;color:#4c5a70;background:#f7faff;border:1px solid #e3ecfa;border-radius:6px;padding:4px 6px}
-.pdf-import-list li b{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pdf-import-list li span{color:#8a97a9;white-space:nowrap}
-.pdf-import-list li.err{background:#fff5f5;border-color:#f6d3d3;color:#c04545}
+/* Nest job list: one row per design — converted results and imported PDFs —
+   carrying the number of pieces the operator wants on the sheets. */
+.nest-item-list{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:4px;max-height:280px;overflow:auto}
+.nest-counts{display:flex;gap:8px;align-items:baseline}
+.nest-item-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:6px;align-items:center;font-size:9.5px;color:#4c5a70;background:#f7faff;border:1px solid #e3ecfa;border-radius:6px;padding:4px 6px}
+.nest-item-row.qty-off{opacity:.5}
+.nest-item-row.err{background:#fff5f5;border-color:#f6d3d3;color:#c04545}
+.nest-item-empty{font-size:9.5px;color:#8a97a9;background:#f7faff;border:1px dashed #dce6f5;border-radius:6px;padding:6px}
+.item-thumb{width:26px;height:26px;object-fit:contain;background:#fff;border:1px solid #e3ecfa;border-radius:4px}
+.item-thumb-empty{width:26px;height:26px;border:1px dashed #cdd9ea;border-radius:4px;background:#fff}
+.item-main{min-width:0;display:grid;gap:1px}
+.item-name{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item-meta{color:#8a97a9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item-src{display:inline-block;padding:0 3px;margin-right:3px;border:1px solid #dce6f5;border-radius:3px;background:#fff;color:#7b8aa0}
+.item-qty{display:flex;align-items:center;gap:2px}
+.qty-input{width:42px;padding:1px 2px;font-size:10px;text-align:center;border:1px solid #cdd9ea;border-radius:4px;background:#fff;color:#2c3a52}
+.item-remove{min-width:20px;padding:1px 4px}
 
 /* ---------------------------------------------------------------------------
    Layout pass: one settings column, the sheet next to it, panels that fold.

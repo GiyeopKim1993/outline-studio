@@ -1225,9 +1225,51 @@ if (typeof window !== 'undefined') {
     }
   }
 
+  // ---------------------------------------------------------------- quantities
+  // A job list repeats designs: "this standee ×12" has to reach the packer as
+  // twelve items. The counts belong to the UI, so the engine only offers a pure
+  // expansion. Copies are shallow — the artwork plates stay shared references —
+  // but they are distinct objects, so the index bookkeeping the search relies on
+  // (`_idx`, `pool.splice(pool.indexOf(b), 1)`) stays honest per copy.
+  const MAX_COPIES = 999;
+
+  /** 0 drops the design from the job; anything else is clamped to MAX_COPIES. */
+  function copiesOf(value) {
+    const n = Math.floor(Number(value));
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(MAX_COPIES, n);
+  }
+
+  function quantityFor(counts, key, item, index) {
+    if (typeof counts === 'function') return counts(key, item, index);
+    if (counts instanceof Map) return counts.has(key) ? counts.get(key) : 1;
+    if (counts && typeof counts === 'object') {
+      return Object.prototype.hasOwnProperty.call(counts, key) ? counts[key] : 1;
+    }
+    return 1;
+  }
+
+  /**
+   * Expand one entry per design into one entry per piece.
+   * @param {object[]} items designs, each optionally carrying a stable `qtyKey`
+   * @param {Map|object|function} counts count per key; a missing key means 1
+   */
+  function expandByQuantity(items, counts) {
+    if (!Array.isArray(items)) return [];
+    const out = [];
+    items.forEach((item, index) => {
+      if (!item) return;
+      const key = item.qtyKey != null ? item.qtyKey : index;
+      const n = copiesOf(quantityFor(counts, key, item, index));
+      for (let c = 0; c < n; c++) out.push({ ...item });
+    });
+    return out;
+  }
+
   window.OutlineNesting = {
     SHEET, MARGIN_MM, CLEARANCE_MM, BASE_SIZE_MM, STEP_MM,
     packNesting, packSheets, nestingPreviewSvg, placementMatrix,
+    expandByQuantity, copiesOf, MAX_COPIES,
     // Exported so the merge rule can be tested directly: it is the only part of
     // the search that rewrites a sheet list somebody else produced.
     absorbLastSheet,

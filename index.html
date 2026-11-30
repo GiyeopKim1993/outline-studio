@@ -194,13 +194,14 @@
         <div id="sheetExportBox" hidden>
           <p class="micro-note sheet-size-note"><span id="nestSummaryText">배치</span></p>
           <div class="nest-step">
-            <h3>1 · 완성된 PDF 추가 <span class="micro-note-inline">선택</span></h3>
+            <h3>1 · 배치 대상과 수량 <span class="micro-note-inline">변환 결과 + PDF</span></h3>
             <label class="pdf-drop" for="pdfImportInput">
               <input id="pdfImportInput" type="file" accept="application/pdf,.pdf" multiple />
-              <span>PDF 끌어놓기 / 선택</span>
+              <span>완성된 PDF 끌어놓기 / 선택</span>
             </label>
-            <ul id="pdfImportList" class="pdf-import-list" aria-live="polite"></ul>
-            <div class="nest-inline" id="pdfImportCountWrap"><span id="pdfImportCount">0개</span><button id="pdfImportClear" type="button" class="ghost-button small">비우기</button></div>
+            <ul id="nestItemList" class="nest-item-list" aria-live="polite"></ul>
+            <div class="nest-inline" id="pdfImportCountWrap"><span class="nest-counts"><span id="pdfImportCount">0개</span><span id="nestJobCount" class="micro-note-inline"></span></span><button id="pdfImportClear" type="button" class="ghost-button small">PDF 비우기</button></div>
+            <p class="micro-note">변환한 스탠디와 가져온 PDF가 한 목록에 모입니다. 수량을 0으로 두면 그 디자인은 배치에서 빠지고, 수량을 바꾸면 <b>자동 배치</b>를 다시 실행하세요.</p>
           </div>
 
           <div class="nest-step">

@@ -36,9 +36,17 @@
   // so a tab switch mid-batch can no longer redirect a result.
   const batchStore=new OutlineBatchStore.BatchStore(0);
   const renderState=new OutlineRenderState.RenderState(snapshot=>{if(snapshot)Object.assign(state,snapshot);});
-  // Debug handle: lets the test suite observe internal work without scraping the UI.
-  window.__outline={state,batchStore,renderState};
   const pdfNestingItems=[];
+  // Debug handle: lets the test suite observe internal work without scraping the UI.
+  window.__outline={state,batchStore,renderState,pdfNestingItems};
+  // ---------------------------------------------------------------- nest counts
+  // The nest list holds one row per design — imported PDFs and converted batch
+  // results alike — and the operator types how many pieces of each go on the
+  // sheets. Keys are stable across renders: `pdf:<n>`, `batch:<slot>`, `live`.
+  const nestQty=new Map();
+  const nestThumbCache=new Map();
+  let nestKeySeed=0,nestDesigns=[],nestThumbToken=0;
+  const MAX_NEST_QTY=999,NEST_THUMB_LIMIT=12;
   // The vendored ClipperLib only auto-publishes to `window` when a DOM exists, so
   // hand the nesting engine the module explicitly. Without this the outline
   // offset silently does nothing and items pack with zero clearance.
@@ -321,7 +329,7 @@
       try{if(location.search.includes('debug=1'))window.__stages={w,h,ppm,trace:outlineLoopsMmDbg,prefit:state.prefitLoops,cutCfg:state.cutCfg,cleaned:cleaned.mask,outline:outline,scaffold:scaffoldMask,sel:selection.mask,closed:closed,blend:blend.mask,withTab:withTab,final:finalFilled.mask,vec:state.cutLoops,info:state.cutVectorInfo};}catch(_){ }
       state.overlayCanvas=document.createElement('canvas');state.overlayCanvas.width=w;state.overlayCanvas.height=h;
       state.dirty=JSON.stringify(s)!==JSON.stringify(settings());
-      ;render();refreshMetrics();setEnabled(true);els.undoBtn.disabled=true;els.processBtn.disabled=false;$('workflowStep3').disabled=false;$('workflowStep4').disabled=false;syncTintSlider();updateWhiteInfo();updateScaffoldInfo(scaffold,s.tabWidth,keptCells,droppedCells);
+      ;render();refreshMetrics();renderNestItemList();setEnabled(true);els.undoBtn.disabled=true;els.processBtn.disabled=false;$('workflowStep3').disabled=false;$('workflowStep4').disabled=false;syncTintSlider();updateWhiteInfo();updateScaffoldInfo(scaffold,s.tabWidth,keptCells,droppedCells);
       if(state.dirty){markPipelineDirty();}else if(!state.whitePaths.length){setStatus('화이트 영역이 없습니다. 제거 기준과 침식 후 형상을 확인하세요.','error');}
       else{setStatus('처리 완료 · 브러시/지우개로 직접 수정할 수 있습니다.');}toast('파이프라인 완료');
     }catch(err){console.error(err);resetScaffoldInfo('계산 실패');setStatus('오류: '+(err.message||err),'error');els.processBtn.disabled=false;setEnabled(!!state.mask);}
@@ -431,8 +439,11 @@
     else{els.tabWarning.textContent='';els.tabWarning.classList.add('hidden');}
   }
   function markPipelineDirty(){
-    if(!state.mask)return;state.dirty=true;resetScaffoldInfo('다시 실행 필요');[els.pdfBtn,els.svgBtn,els.pngBtn,els.jsonBtn].forEach(x=>x.disabled=true);
+    if(!state.mask)return;const was=state.dirty;state.dirty=true;resetScaffoldInfo('다시 실행 필요');[els.pdfBtn,els.svgBtn,els.pngBtn,els.jsonBtn].forEach(x=>x.disabled=true);
     setStatus('파이프라인 설정이 변경되었습니다. 다시 실행한 뒤 내보내세요.','error');
+    // An edited design drops out of the nest list (it is no longer exportable),
+    // so the row has to go the moment the flag flips — not on every keystroke.
+    if(!was)renderNestItemList();
   }
   function rawSpotNames(){
     return {white:(els.whiteSwatch.value==='custom'?els.whiteCustom.value:els.whiteSwatch.value).trim(),cut:els.cutSwatch.value.trim()};
@@ -557,24 +568,170 @@
         item.pixels=await OutlinePDF.encodeArtwork(item.artwork,item.width,item.height);
         item.thumb=thumbnailDataUrl(item.artwork,320);
         item.artwork=null;
-        pdfNestingItems.push({...item,fileName:file.name,importedAt:Date.now()});
+        pdfNestingItems.push({...item,fileName:file.name,importedAt:Date.now(),qtyKey:`pdf:${++nestKeySeed}`});
         setStatus(`${file.name} 추가됨 · ${item.widthMm.toFixed(1)} × ${item.heightMm.toFixed(1)} mm · ${Math.round(item.pixelsPerMm*25.4)} dpi`);
       }catch(e){
         console.error(e);
-        pdfNestingItems.push({name:filenameStem(file.name),error:e.message,fileName:file.name});
+        pdfNestingItems.push({name:filenameStem(file.name),error:e.message,fileName:file.name,qtyKey:`pdf:${++nestKeySeed}`});
         setStatus(`${file.name} 실패: ${e.message}`,'error');
       }
     }
     renderPdfImportList();
   }
   function renderPdfImportList(){
-    const list=$('pdfImportList'),count=$('pdfImportCount');
-    if(!list)return;
-    const ok=pdfNestingItems.filter(i=>!i.error),bad=pdfNestingItems.filter(i=>i.error);
-    if(count)count.textContent=`${ok.length}개${bad.length?` · 실패 ${bad.length}`:''}`;
-    list.innerHTML=pdfNestingItems.map((it)=>it.error
-      ?`<li class="err"><b>${escapeHtml(it.fileName||it.name)}</b><span>${escapeHtml(it.error)}</span></li>`
-      :`<li><b>${escapeHtml(it.name)}</b><span>${it.widthMm.toFixed(1)} × ${it.heightMm.toFixed(1)} mm</span></li>`).join('');
+    const count=$('pdfImportCount');
+    if(count){
+      const ok=pdfNestingItems.filter(i=>!i.error).length,bad=pdfNestingItems.filter(i=>i.error).length;
+      count.textContent=`${ok}개${bad?` · 실패 ${bad}`:''}`;
+    }
+    renderNestItemList();
+  }
+  // ------------------------------------------------------------ nest item list
+  // One row per design that could go on a sheet, each with the number of pieces
+  // the operator wants. Descriptors stay cheap on purpose: sizes come from what
+  // the pipeline already measured, so listing a hundred designs never decodes a
+  // hundred canvases. Thumbnails are filled in afterwards, and only for small
+  // jobs — a big batch keeps its memory instead of getting pretty rows.
+  function qtyFor(key){const v=nestQty.get(key);return Number.isFinite(v)?v:1;}
+  function clampQty(value){const n=Math.floor(Number(value));if(!Number.isFinite(n)||n<0)return 0;return Math.min(MAX_NEST_QTY,n);}
+  function batchDescriptors(){
+    if(batchFiles.length<=1)return [];
+    const rows=[];
+    for(let i=0;i<batchFiles.length;i++){
+      const key=`batch:${i}`,r=batchStore.ref(i);
+      if(!r||!r.maskRle){
+        // A finished design is only written back on a tab switch or a nest run,
+        // so the active slot still deserves a row while it lives on the canvas.
+        if(i===batchStore.active&&state.mask&&!state.dirty){
+          const mm=state.metrics&&state.metrics.actualCutSizeMm;
+          rows.push({qtyKey:key,name:filenameStem(els.outputName.value||batchFiles[i]?.name||`item-${i+1}`),source:'변환',widthMm:mm?mm[0]:null,heightMm:mm?mm[1]:null,slot:i,live:true});
+        }
+        continue;
+      }
+      const mm=r.cutBoxMm||(r.metrics&&r.metrics.actualCutSizeMm)||null;
+      rows.push({qtyKey:key,name:filenameStem(r.outputName||r.name||batchFiles[i]?.name||`item-${i+1}`),source:'변환',widthMm:mm?mm[0]:null,heightMm:mm?mm[1]:null,slot:i});
+    }
+    return rows;
+  }
+  let liveDescCache=null,liveDescStamp=null;
+  function liveDescriptor(){
+    if(batchFiles.length>1||!state.mask||state.dirty)return null;
+    const stamp=[state.loadVersion,state.w,state.h,state.history.length,els.outputName.value,batchStore.writes].join('|');
+    if(liveDescCache&&liveDescStamp===stamp)return liveDescCache;
+    const mm=state.metrics&&state.metrics.actualCutSizeMm;
+    let thumb=null;
+    try{thumb=thumbnailDataUrl(cropCanvas(state.artCanvas,exportCrop()),160);}catch(_){thumb=null;}
+    liveDescCache={qtyKey:'live',name:filenameStem(els.outputName.value||state.sourceName||'디자인'),source:'변환',widthMm:mm?mm[0]:null,heightMm:mm?mm[1]:null,thumb};
+    liveDescStamp=stamp;
+    return liveDescCache;
+  }
+  function nestRowHtml(r){
+    if(r.error){
+      return `<li class="nest-item-row err" data-key="${escapeHtml(r.qtyKey)}"><span class="item-thumb-empty"></span>`
+        +`<span class="item-main"><b class="item-name">${escapeHtml(r.name)}</b><span class="item-meta">${escapeHtml(r.error)}</span></span></li>`;
+    }
+    const q=qtyFor(r.qtyKey);
+    const size=r.widthMm>0&&r.heightMm>0?`${r.widthMm.toFixed(1)} × ${r.heightMm.toFixed(1)} mm`:'처리 결과 대기';
+    const thumb=r.thumb?`<img class="item-thumb" src="${r.thumb}" alt="" />`:'<span class="item-thumb-empty"></span>';
+    return `<li class="nest-item-row${q?'':' qty-off'}" data-key="${escapeHtml(r.qtyKey)}">${thumb}`
+      +`<span class="item-main"><b class="item-name">${escapeHtml(r.name)}</b>`
+      +`<span class="item-meta"><span class="item-src">${escapeHtml(r.source)}</span>${size}</span></span>`
+      +`<span class="item-qty"><button type="button" class="ghost-button small qty-step" data-step="-1" title="1 줄이기">−</button>`
+      +`<input class="qty-input" type="number" min="0" max="${MAX_NEST_QTY}" step="1" value="${q}" aria-label="${escapeHtml(r.name)} 수량" />`
+      +`<button type="button" class="ghost-button small qty-step" data-step="1" title="1 늘리기">+</button>`
+      +(r.removable?'<button type="button" class="ghost-button small danger item-remove" title="목록에서 빼기">×</button>':'')
+      +`</span></li>`;
+  }
+  function updateNestJobCount(){
+    const el=$('nestJobCount');if(!el)return;
+    const designs=nestDesigns.filter(r=>!r.error);
+    if(!designs.length){el.textContent='';return;}
+    const total=designs.reduce((a,r)=>a+qtyFor(r.qtyKey),0);
+    const used=designs.filter(r=>qtyFor(r.qtyKey)>0).length;
+    el.textContent=used===designs.length?`디자인 ${designs.length}종 · ${total}개`:`디자인 ${designs.length}종 중 ${used}종 · ${total}개`;
+  }
+  function paintNestList(){
+    const list=$('nestItemList');if(!list)return;
+    list.innerHTML=nestDesigns.length?nestDesigns.map(nestRowHtml).join('')
+      :'<li class="nest-item-empty">아직 대상이 없습니다. 이미지를 변환하거나 완성된 PDF를 추가하세요.</li>';
+    list.querySelectorAll('.nest-item-row').forEach(li=>{
+      const key=li.dataset.key;if(!key)return;
+      const inp=li.querySelector('.qty-input');
+      // 'change' fires on blur/Enter, so typing never loses the caret; the
+      // stepper buttons repaint in place instead of rebuilding the row.
+      inp?.addEventListener('change',()=>setNestQty(key,inp.value));
+      li.querySelectorAll('.qty-step').forEach(b=>b.addEventListener('click',()=>setNestQty(key,qtyFor(key)+(Number(b.dataset.step)||0))));
+      li.querySelector('.item-remove')?.addEventListener('click',()=>removeNestPdf(key));
+    });
+    updateNestJobCount();
+  }
+  function renderNestItemList(){
+    const rows=[];
+    for(const it of pdfNestingItems){
+      if(it.error)rows.push({qtyKey:it.qtyKey,name:it.fileName||it.name,error:it.error,source:'PDF'});
+      else rows.push({qtyKey:it.qtyKey,name:it.name,source:'PDF',widthMm:it.widthMm,heightMm:it.heightMm,thumb:it.thumb,removable:true});
+    }
+    rows.push(...batchDescriptors());
+    const live=liveDescriptor();if(live)rows.push(live);
+    nestDesigns=rows;
+    // A design that left the list takes its count with it.
+    for(const k of [...nestQty.keys()])if(!rows.some(r=>r.qtyKey===k))nestQty.delete(k);
+    paintNestList();
+    void fillNestThumbs(rows).catch(e=>console.warn('nest thumbnails',e));
+  }
+  async function fillNestThumbs(rows){
+    if(typeof createImageBitmap!=='function')return;
+    const want=rows.filter(r=>r.slot!=null&&!r.live&&!r.thumb);
+    if(!want.length||want.length>NEST_THUMB_LIMIT)return;
+    const token=++nestThumbToken,stamp=batchStore.writes;
+    for(const row of want){
+      if(token!==nestThumbToken)return;
+      const cacheKey=`${row.qtyKey}:${stamp}`;
+      if(nestThumbCache.has(cacheKey)){row.thumb=nestThumbCache.get(cacheKey);continue;}
+      const r=batchStore.ref(row.slot);
+      if(!r||!r.artBlob)continue;
+      try{
+        const full=await canvasFromBlob(r.artBlob,r.w,r.h);
+        const box=cropBoxFor(unpackMask(r.maskRle,r.pixels),r.w,r.h);
+        const thumb=thumbnailDataUrl(cropCanvas(full,box),160);
+        nestThumbCache.set(cacheKey,thumb);
+        row.thumb=thumb;
+      }catch(e){console.warn('nest thumbnail failed',row.qtyKey,e);}
+    }
+    if(token===nestThumbToken)paintNestList();
+  }
+  function setNestQty(key,value){
+    const n=clampQty(value),before=qtyFor(key);
+    nestQty.set(key,n);
+    const list=$('nestItemList'),li=list&&list.querySelector(`[data-key="${key}"]`);
+    if(li){
+      const inp=li.querySelector('.qty-input');
+      if(inp&&document.activeElement!==inp)inp.value=String(n);
+      li.classList.toggle('qty-off',!n);
+    }
+    updateNestJobCount();
+    if(before!==n)markNestJobDirty();
+    return n;
+  }
+  function removeNestPdf(key){
+    const at=pdfNestingItems.findIndex(i=>i.qtyKey===key);
+    if(at<0)return;
+    const name=pdfNestingItems[at].fileName||pdfNestingItems[at].name;
+    pdfNestingItems.splice(at,1);
+    nestQty.delete(key);
+    renderPdfImportList();
+    markNestJobDirty();
+    toast(`${name}: 목록에서 뺐습니다.`);
+  }
+  function nestJobList(){
+    return nestDesigns.map(r=>({key:r.qtyKey,name:r.name,source:r.source,widthMm:r.widthMm,heightMm:r.heightMm,qty:qtyFor(r.qtyKey),error:r.error||null}));
+  }
+  // A count change invalidates the sheets on screen: they were packed from the
+  // old job. Say so instead of letting a stale preview be exported.
+  function markNestJobDirty(){
+    resetNestingPreview();
+    const st=$('nestingStatus');
+    if(st)st.textContent='수량이 바뀌었습니다. 자동 배치를 다시 실행하세요.';
   }
   // ---------------------------------------------------------------- sheet items
   // A nesting job collects every printable piece: imported finished PDFs and
@@ -598,14 +755,18 @@
         // full-res canvas per design alive for the whole session.
         const thumb=thumbnailDataUrl(artwork,320);
         const pixels=await OutlinePDF.encodeArtwork(artwork,box.width,box.height);
-        items.push({name:r.outputName||filenameStem(r.name||`item-${i+1}`),artwork:null,pixels,thumb,width:box.width,height:box.height,pixelsPerMm:r.ppm,whitePaths,cutPaths,widthMm:box.width/r.ppm,heightMm:box.height/r.ppm,whiteTint:Number.isFinite(r.whiteTint)?r.whiteTint:tintDefault});
+        items.push({name:r.outputName||filenameStem(r.name||`item-${i+1}`),qtyKey:`batch:${i}`,artwork:null,pixels,thumb,width:box.width,height:box.height,pixelsPerMm:r.ppm,whitePaths,cutPaths,widthMm:box.width/r.ppm,heightMm:box.height/r.ppm,whiteTint:Number.isFinite(r.whiteTint)?r.whiteTint:tintDefault});
       }
     }else if(state.mask&&!state.dirty){
       const box=exportCrop(),artwork=cropCanvas(state.artCanvas,box);
-      items.push({name:filenameStem(els.outputName.value),artwork,width:box.width,height:box.height,pixelsPerMm:state.ppm,whitePaths:shiftPaths(state.whitePaths,box),cutPaths:shiftPaths(cutLoopsOrTrace(state.mask,state.w,state.h),box),widthMm:box.width/state.ppm,heightMm:box.height/state.ppm});
+      items.push({name:filenameStem(els.outputName.value),qtyKey:'live',artwork,width:box.width,height:box.height,pixelsPerMm:state.ppm,whitePaths:shiftPaths(state.whitePaths,box),cutPaths:shiftPaths(cutLoopsOrTrace(state.mask,state.w,state.h),box),widthMm:box.width/state.ppm,heightMm:box.height/state.ppm});
     }
     if(!items.length)throw new Error('네스팅할 대상이 없습니다. 배치를 처리하거나 완성된 PDF를 추가하세요.');
-    return items;
+    // One design becomes as many pieces as its row asks for. Counts live in the
+    // list, so the packer keeps seeing a flat job of independent items.
+    const job=window.OutlineNesting.expandByQuantity(items,nestQty);
+    if(!job.length)throw new Error('배치할 수량이 모두 0입니다. 목록에서 수량을 1 이상으로 올리세요.');
+    return job;
   }
   function thumbnailDataUrl(canvas,maxW){
     if(!canvas||!canvas.width)return null;
@@ -962,6 +1123,9 @@
     const prevRec=batchStore.ref(index);
     const snapshot={whiteTint:prevRec&&Number.isFinite(prevRec.whiteTint)?prevRec.whiteTint:tintDefault,name:batchFiles[index]?.name||state.sourceName,settingsKey:settingsKey(),sourceName:state.sourceName,w:state.w,h:state.h,ppm:state.ppm,maskRle:packMask(state.mask),autoRle:packMask(state.autoMask||state.mask),whitePaths:JSON.parse(JSON.stringify(state.whitePaths)),whiteAreaMm2:state.whiteAreaMm2,metrics:JSON.parse(JSON.stringify(state.metrics||{})),outputName:els.outputName.value,customFileName:state.customFileName,dirty:state.dirty,history:state.history.map(packMask),cutLoops:state.cutLoops?JSON.parse(JSON.stringify(state.cutLoops)):null,file:batchFiles[index],pixels:state.w*state.h};
     const canvas=state.artCanvas;
+        // Exact blank size for the nest list, measured while the mask is in hand:
+    // listing a design must never have to decode its artwork again.
+    try{const cb=cropBoxFor(state.mask,state.w,state.h);snapshot.cutBoxMm=[cb.width/state.ppm,cb.height/state.ppm];}catch(_){snapshot.cutBoxMm=null;}
     snapshot.artBlob=await blobFromCanvas(canvas);
     batchStore.put(index,snapshot);
     renderBatchQueue();
@@ -984,6 +1148,7 @@
   }
   function renderBatchQueue(){
     updateTintScope();
+    renderNestItemList();
     const bar=$('batchQueueBar'),btn=$('batchProcessBtn');if(!bar)return;
     const many=batchFiles.length>1;bar.classList.toggle('hidden',!many);btn.classList.toggle('hidden',!many);
     btn.disabled=batchBusy||!many;btn.textContent=batchBusy?'배치 처리 중…':`전체 ${batchFiles.length}개 처리`;
@@ -1078,6 +1243,7 @@
     if(els.modeSheet)els.modeSheet.setAttribute('aria-pressed',String(sheet));
     if(els.singleExportBox)els.singleExportBox.hidden=sheet;
     if(els.sheetExportBox)els.sheetExportBox.hidden=!sheet;
+    if(sheet)renderNestItemList();
     if(els.expoSummary)els.expoSummary.textContent=sheet?'배치 · 시트 PDF':'PDF · SVG · PNG';
   }
   els.modeSingle?.addEventListener('click',()=>setExportMode('single'));
@@ -1114,7 +1280,7 @@
   $('packAbsorb')?.addEventListener('change',resetNestingPreview);
 
   // Test/bench hook: lets a harness pack the very items the UI would pack.
-  window.OutlineApp={collectNestingItems,nestingOptions};
+  window.OutlineApp={collectNestingItems,nestingOptions,nestJobList,setNestQty,renderNestItemList};
 
   window.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();undo();}});
   for(const ev of ['dragenter','dragover'])els.dropZone.addEventListener(ev,e=>{e.preventDefault();els.dropZone.classList.add('dragover');});
