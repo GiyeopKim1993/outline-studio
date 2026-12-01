@@ -28,7 +28,9 @@ const RUNTIME_CLASSES = new Set(['active', 'done', 'hidden', 'show', 'dragover',
   'busy', 'error', 'batch-head', 'batch-items', 'batch-item', 'nest-sheet',
   // nest job list rows (renderNestItemList builds them from a template string)
   'nest-item-row', 'qty-off', 'nest-item-empty', 'item-thumb', 'item-thumb-empty', 'item-main',
-  'item-name', 'item-meta', 'item-src', 'item-qty', 'qty-step', 'qty-input', 'item-remove']);
+  'item-name', 'item-meta', 'item-src', 'item-qty', 'qty-step', 'qty-input', 'item-remove',
+  // sheet-size comparison table (paintCompareTable builds it from a template)
+  'cmp-table', 'cmp-row', 'cmp-row-best', 'cmp-tag', 'cmp-best', 'cmp-apply', 'cmp-applied', 'cmp-note']);
 
 const htmlIds = [...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
 const htmlClasses = new Set([...html.matchAll(/\sclass="([^"]+)"/g)].flatMap((m) => m[1].split(/\s+/).filter(Boolean)));

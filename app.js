@@ -743,7 +743,7 @@
       items.push(pdf);
     }
     if(batchFiles.length>1){
-      if(batchStore.active>=0&&state.mask)await saveBatchInto(batchStore.active);
+      if(stateBelongsToActive())await saveBatchInto(batchStore.active);
       for(let i=0;i<batchFiles.length;i++){
         const r=batchStore.get(i);if(!r||!r.maskRle)continue;
         const mask=unpackMask(r.maskRle,r.pixels),box=cropBoxFor(mask,r.w,r.h);
@@ -788,6 +788,7 @@
     extraBases:Number($('extraBaseCount')?.value)||0,
     order:['size-desc','size-asc','auto'].includes($('packOrder')?.value)?$('packOrder').value:'auto',
     absorbLastSheet:$('packAbsorb')?.checked===true,
+    autoTurn:$('sheetAutoTurn')?.checked!==false,
     ...(PACK_PRECISION[$('packPrecision')?.value||'standard']||{}),
   };}
   function nestingSummary(result,total){
@@ -809,24 +810,132 @@
     try{
       setStatus('네스팅 배치 계산 중…','busy');
       const items=await collectNestingItems();
-      const packed=window.OutlineNesting.packSheets(items,nestingOptions());
+      const opt=nestingOptions();
+      const job=packJobForSize(items,opt);
+      const packed=job.packed;
       if(!packed.sheets.length)throw new Error('시트에 배치할 수 있는 이미지가 없습니다.');
       const baseGeometry=window.OutlineNestingGeometry.createBaseGeometry(Number($('baseTolerance')?.value??0.3));
       lastNesting={
-        sheets:packed.sheets.map(s=>({...s,edited:false,baseGeometry,
+        sheets:packed.sheets.map(s=>({...s,edited:false,baseGeometry,size:{w:job.w,h:job.h},
           labels:s.subset.map(it=>it.name),
           thumbnails:s.subset.map(it=>it.thumb||thumbnailDataUrl(it.artwork,160))})),
         unplaced:packed.unplaced,active:0
       };
       nestSelection=null;nestDrag=null;
       $('nestEditStep')?.removeAttribute('hidden');
-      const opt=nestingOptions();
-      info.textContent=`${opt.sheetWidthMm} × ${opt.sheetHeightMm} mm`+(packed.sheets.length>1?` · 시트 ${packed.sheets.length}개`:'');
+      info.textContent=`${job.w} × ${job.h} mm${job.turned?' · 대지 회전 적용':''}`+(packed.sheets.length>1?` · 시트 ${packed.sheets.length}개`:'');
       drawNestingPreview();
       const text=nestingStatusText(packed);
       status.textContent=text;
       setStatus('네스팅 미리보기 완료 · '+text);
     }catch(e){console.error(e);status.textContent='네스팅 미리보기 실패: '+e.message;toast(e.message);}
+  }
+  // ---------------------------------------------------- sheet size comparison
+  // The sheet size stays the operator's call and the default stays 400x300, but
+  // "which sheet wastes less" is a measurement, not a taste. Pack the very job
+  // against a few candidate sheets - the house default, whatever is typed in,
+  // and each turned the other way - and let the table recommend: no unplaced
+  // pieces, then fewest sheets, then the largest share of the sheet covered by
+  // product. Bases are leftover-space by-product, so they do not score.
+  let lastCompare=null;
+  function compareCandidates(base){
+    const cands=[];
+    const push=(w,h,tag,rotated,isDefault)=>{
+      w=Math.round(w);h=Math.round(h);
+      if(!(w>0&&h>0)||cands.some(c=>c.w===w&&c.h===h))return;
+      cands.push({w,h,tag,rotated:!!rotated,isDefault:!!isDefault});
+    };
+    push(400,300,'기본',false,true);
+    push(base.sheetWidthMm,base.sheetHeightMm,'입력');
+    push(300,400,'기본 회전',true);
+    push(base.sheetHeightMm,base.sheetWidthMm,'입력 회전',true);
+    return cands;
+  }
+  // Ties are broken towards the sheet the press already knows: unturned first,
+  // house default next. Pack time is last on purpose — it is measurement noise.
+  // A rectangular sheet can be fed either way up, and for portrait sheets the
+  // turn is worth a whole sheet: 24 pieces of the six standees on 300x200 pack
+  // to six sheets unturned but five turned (sweep: 8 sizes x 3 job sizes x 18
+  // configs; every other cell was already optimal as typed). The auto
+  // path therefore tries both orientations of the very same sheet and keeps
+  // the better one - fewer unplaced, fewer sheets, then coverage ahead by at
+  // least a point. A tie, or a hair, keeps the orientation the operator typed.
+  const TURN_COV_MARGIN=0.01;
+  function jobScore(packed,w,h){
+    const placed=packed.sheets.reduce((a,sh)=>a+sh.result.placements.length,0);
+    const area=packed.sheets.reduce((a,sh)=>a+sh.result.placements.reduce((x,pl)=>x+pl.widthMm*pl.heightMm,0),0);
+    return {unplaced:packed.unplaced.length,sheets:packed.sheets.length,placed,cov:packed.sheets.length?area/(packed.sheets.length*w*h):0};
+  }
+  function packJobForSize(items,opts){
+    const plain=window.OutlineNesting.packSheets(items,opts);
+    if(opts.autoTurn===false)return {packed:plain,turned:false,w:opts.sheetWidthMm,h:opts.sheetHeightMm};
+    const turned=window.OutlineNesting.packSheets(items,{...opts,sheetWidthMm:opts.sheetHeightMm,sheetHeightMm:opts.sheetWidthMm});
+    const a=jobScore(plain,opts.sheetWidthMm,opts.sheetHeightMm);
+    const b=jobScore(turned,opts.sheetHeightMm,opts.sheetWidthMm);
+    const turnWins=b.unplaced<a.unplaced||b.sheets<a.sheets
+      ||(b.unplaced===a.unplaced&&b.sheets===a.sheets&&b.cov>=a.cov+TURN_COV_MARGIN);
+    return turnWins?{packed:turned,turned:true,w:opts.sheetHeightMm,h:opts.sheetWidthMm}
+      :{packed:plain,turned:false,w:opts.sheetWidthMm,h:opts.sheetHeightMm};
+  }
+  function compareRank(r){return [r.unplaced>0?1:0,r.unplaced,r.sheets,-r.coverage,r.rotated?1:0,r.isDefault?0:1,r.ms];}
+  async function compareSheetSizes(){
+    const box=$('nestCompareBox'),btn=$('nestCompareBtn');
+    try{
+      setStatus('대지 후보 비교 계산 중…','busy');
+      if(btn)btn.disabled=true;
+      const items=await collectNestingItems();
+      const base=nestingOptions();
+      const rows=[];
+      for(const c of compareCandidates(base)){
+        const t0=performance.now();
+        const packed=window.OutlineNesting.packSheets(items,{...base,autoTurn:false,sheetWidthMm:c.w,sheetHeightMm:c.h});
+        const ms=performance.now()-t0;
+        const placed=packed.sheets.reduce((a,sh)=>a+sh.result.placements.length,0);
+        const bases=packed.sheets.reduce((a,sh)=>a+sh.result.bases.length,0);
+        const itemArea=packed.sheets.reduce((a,sh)=>a+sh.result.placements.reduce((x,p)=>x+p.widthMm*p.heightMm,0),0);
+        rows.push({...c,sheets:packed.sheets.length,placed,total:items.length,bases,ms,
+          unplaced:packed.unplaced.length,
+          coverage:packed.sheets.length?itemArea/(packed.sheets.length*c.w*c.h):0});
+      }
+      const best=[...rows].sort((a,b)=>{const ra=compareRank(a),rb=compareRank(b);
+        for(let i=0;i<ra.length;i++){if(ra[i]!==rb[i])return ra[i]-rb[i];}})[0];
+      lastCompare={rows,best,applied:null};
+      paintCompareTable();
+      const line=`대지 비교 완료 · 추천 ${best.w}×${best.h} mm · 시트 ${best.sheets}개`;
+      setStatus(line);
+      const nestLine=$('nestingStatus');
+      if(nestLine)nestLine.textContent=line;
+    }catch(e){
+      console.error(e);
+      lastCompare=null;
+      if(box)box.hidden=true;
+      toast(e.message||String(e));
+    }finally{if(btn)btn.disabled=false;}
+  }
+  function paintCompareTable(){
+    const box=$('nestCompareBox');if(!box||!lastCompare)return;
+    const {rows,best,applied}=lastCompare;
+    box.hidden=false;
+    box.innerHTML='<table class="cmp-table"><thead><tr><th>대지 (mm)</th><th>시트</th><th>배치</th><th>커버리지</th><th>베이스</th><th>시간</th><th></th></tr></thead><tbody>'
+      +rows.map(r=>{
+        const isBest=best&&r.w===best.w&&r.h===best.h;
+        return `<tr class="cmp-row${isBest?' cmp-row-best':''}">`
+          +`<td>${r.w} × ${r.h}<span class="cmp-tag">${escapeHtml(r.tag)}</span>${isBest?'<span class="cmp-best">추천</span>':''}</td>`
+          +`<td>${r.sheets}</td><td>${r.placed}/${r.total}${r.unplaced?` · 미배치 ${r.unplaced}`:''}</td>`
+          +`<td>${(r.coverage*100).toFixed(1)}%</td><td>${r.bases}</td><td>${(r.ms/1000).toFixed(1)}s</td>`
+          +`<td>${applied===`${r.w}x${r.h}`?'<span class="cmp-applied">적용됨</span>'
+            :`<button type="button" class="ghost-button small cmp-apply" data-w="${r.w}" data-h="${r.h}">적용</button>`}</td></tr>`;
+      }).join('')
+      +'</tbody></table><p class="micro-note cmp-note">추천 = 미배치 0 → 시트 수 최소 → 상품 커버리지 최고(동률이면 회전 없는 기본 방향). 커버리지는 상품 면적/대지 면적 — 시트 요약의 점유율과 달리 베이스를 세지 않습니다. 적용은 시트 크기 입력에 반영하고 자동 배치를 다시 돌립니다.</p>';
+    box.querySelectorAll('.cmp-apply').forEach(b=>b.addEventListener('click',()=>applyCompareSize(Number(b.dataset.w),Number(b.dataset.h))));
+  }
+  function applyCompareSize(w,h){
+    const W=$('sheetW'),H=$('sheetH');
+    if(W)W.value=String(w);
+    if(H)H.value=String(h);
+    if(lastCompare)lastCompare.applied=`${w}x${h}`;
+    paintCompareTable();
+    previewNesting();
   }
   async function exportNestingPdf(){
     const status=$('nestingStatus');
@@ -836,8 +945,12 @@
       const items=await collectNestingItems();
       // The previewed sheets win when they exist: the operator may have moved,
       // rotated or deleted items and added bases after the automatic pass.
-      const packed=(lastNesting&&lastNesting.sheets)?{sheets:lastNesting.sheets,unplaced:lastNesting.unplaced||[]}
-        :window.OutlineNesting.packSheets(items,nestingOptions());
+      let packed;
+      if(lastNesting&&lastNesting.sheets)packed={sheets:lastNesting.sheets,unplaced:lastNesting.unplaced||[]};
+      else{
+        const job=packJobForSize(items,nestingOptions());
+        packed={sheets:job.packed.sheets.map(sh=>({...sh,size:{w:job.w,h:job.h}})),unplaced:job.packed.unplaced};
+      }
       if(!packed.sheets.length)throw new Error('시트에 배치할 수 있는 이미지가 없습니다.');
       const tolerance=Number($('baseTolerance')?.value??0.3);
       const g=window.OutlineNestingGeometry.createBaseGeometry(tolerance);
@@ -853,8 +966,11 @@
         // collision test assumed it.
         const sheetItems=sheet.result.placements.map(p=>{const shift=p.outlineShift||[0,0],src=sheet.subset[p._idx];return {...src,cutPaths:CutVector.shiftLoops(src.cutPaths,shift[0],shift[1]),whitePaths:CutVector.shiftLoops(src.whitePaths,shift[0],shift[1]),xMm:p.xMm,yMm:p.yMm,widthMm:p.sourceWidthMm,heightMm:p.sourceHeightMm,rot:p.rot};});
         const bases=sheet.result.bases.map(b=>({xMm:b.xMm,yMm:b.yMm,outer:g.outer,slit:g.slit}));
-        const blob=await OutlinePDF.createSheet({sheetWidthMm:opt.sheetWidthMm,sheetHeightMm:opt.sheetHeightMm,items:sheetItems,bases,whiteName:names.white,cutName:names.cut,whiteTint:tintDefault});
-        saved.push(`${stem}-nesting-${opt.sheetWidthMm}x${opt.sheetHeightMm}-s${si+1}.pdf`);
+        // A sheet keeps the orientation it was packed in: an auto-turned job
+        // must not be squeezed back into the unturned frame on export.
+        const sz=sheet.size||{w:opt.sheetWidthMm,h:opt.sheetHeightMm};
+        const blob=await OutlinePDF.createSheet({sheetWidthMm:sz.w,sheetHeightMm:sz.h,items:sheetItems,bases,whiteName:names.white,cutName:names.cut,whiteTint:tintDefault});
+        saved.push(`${stem}-nesting-${sz.w}x${sz.h}-s${si+1}.pdf`);
         download(saved[saved.length-1],blob);
         // Browsers throttle back-to-back programmatic downloads.
         if(si<packed.sheets.length-1)await sleep(500);
@@ -1096,7 +1212,7 @@
     return base + (n ? ` · ⚠ 베이스 ${n}곳과 겹침` : '');
   }
 
-  async function loadFile(file,slot=-1){if(!file)return;if(state.busy){toast('처리가 끝난 뒤 새 이미지를 선택하세요.');return;}$('workflowStep3').disabled=true;$('workflowStep4').disabled=true;if(!/image\/(png|webp)/.test(file.type)){toast('투명 알파가 있는 PNG 또는 WEBP 이미지를 선택하세요.');return;}const loadVersion=++state.loadVersion;if(slot>=0)batchStore.setActive(slot);state.mask=null;state.autoMask=null;state.whitePaths=[];state.whiteAreaMm2=0;state.history=[];state.metrics=null;state.cutLoops=null;state.cutVectorInfo=null;state.dirty=false;state.artCanvas=null;state.overlayCanvas=null;setEnabled(false);updateWhiteInfo();resetScaffoldInfo();els.processBtn.disabled=true;state.file=file;state.sourceName=file.name;if(!state.customFileName)els.outputName.value=filenameStem(file.name.replace(/\.(?:png|webp)$/i,''));
+  async function loadFile(file,slot=-1){if(!file)return;if(state.busy){toast('처리가 끝난 뒤 새 이미지를 선택하세요.');return;}$('workflowStep3').disabled=true;$('workflowStep4').disabled=true;if(!/image\/(png|webp)/.test(file.type)){toast('투명 알파가 있는 PNG 또는 WEBP 이미지를 선택하세요.');return;}const loadVersion=++state.loadVersion;if(slot>=0)batchStore.setActive(slot);state.mask=null;state.autoMask=null;state.whitePaths=[];state.whiteAreaMm2=0;state.history=[];state.metrics=null;state.cutLoops=null;state.cutVectorInfo=null;state.dirty=false;state.artCanvas=null;state.overlayCanvas=null;state.maskSlot=slot;setEnabled(false);updateWhiteInfo();resetScaffoldInfo();els.processBtn.disabled=true;state.file=file;state.sourceName=file.name;if(!state.customFileName)els.outputName.value=filenameStem(file.name.replace(/\.(?:png|webp)$/i,''));
     try{const bitmap=await createImageBitmap(file);if(loadVersion!==state.loadVersion){bitmap.close();return;}if(state.sourceBitmap)state.sourceBitmap.close();state.sourceBitmap=bitmap;const tmp=document.createElement('canvas');tmp.width=bitmap.width;tmp.height=bitmap.height;tmp.getContext('2d').drawImage(bitmap,0,0);const data=tmp.getContext('2d').getImageData(0,0,tmp.width,tmp.height).data;let minX=tmp.width,minY=tmp.height,maxX=-1,maxY=-1,hasTransparency=false;for(let y=0;y<tmp.height;y++)for(let x=0;x<tmp.width;x++){const a=data[(y*tmp.width+x)*4+3];if(a<250)hasTransparency=true;if(a>1){if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;}}
       if(maxX<minX)throw new Error('alpha 채널에서 전경을 찾을 수 없습니다.');if(!hasTransparency){state.file=null;els.processBtn.disabled=true;setStatus('투명 알파가 없습니다. 배경이 제거된 PNG/WEBP를 선택하세요.','error');toast('투명 알파가 있는 입력이 필요합니다.');return;}const cw=maxX-minX+1,ch=maxY-minY+1;const crop=document.createElement('canvas');crop.width=cw;crop.height=ch;
       // Mirror happens here, on the cropped pixels, so every downstream stage
@@ -1139,7 +1255,7 @@
       const bmp=await createImageBitmap(r.artBlob);
       const artCanvas=document.createElement('canvas');artCanvas.width=r.w;artCanvas.height=r.h;artCanvas.getContext('2d').drawImage(bmp,0,0);bmp.close();
       const overlayCanvas=document.createElement('canvas');overlayCanvas.width=r.w;overlayCanvas.height=r.h;
-      return {sourceName:r.sourceName,file:r.file,w:r.w,h:r.h,ppm:r.ppm,mask:unpackMask(r.maskRle,r.pixels),autoMask:unpackMask(r.autoRle||r.maskRle,r.pixels),artCanvas,overlayCanvas,whitePaths:JSON.parse(JSON.stringify(r.whitePaths)),whiteAreaMm2:r.whiteAreaMm2,metrics:JSON.parse(JSON.stringify(r.metrics)),dirty:r.dirty,history:r.history.map(x=>unpackMask(x,r.pixels)),cutLoops:r.cutLoops?JSON.parse(JSON.stringify(r.cutLoops)):null,customFileName:r.customFileName};
+      return {sourceName:r.sourceName,file:r.file,w:r.w,h:r.h,ppm:r.ppm,mask:unpackMask(r.maskRle,r.pixels),autoMask:unpackMask(r.autoRle||r.maskRle,r.pixels),artCanvas,overlayCanvas,whitePaths:JSON.parse(JSON.stringify(r.whitePaths)),whiteAreaMm2:r.whiteAreaMm2,metrics:JSON.parse(JSON.stringify(r.metrics)),dirty:r.dirty,history:r.history.map(x=>unpackMask(x,r.pixels)),cutLoops:r.cutLoops?JSON.parse(JSON.stringify(r.cutLoops)):null,customFileName:r.customFileName,maskSlot:index};
     });
     if(batchStore.active!==index)return;
     syncTintSlider();
@@ -1160,9 +1276,10 @@
       b.addEventListener('click',()=>withEditor(()=>selectBatchItem(Number(b.dataset.batchIndex))));
     });
   }
+  function stateBelongsToActive(){const {mask,maskSlot}=state;return !!mask&&batchStore.active>=0&&maskSlot===batchStore.active;}
   async function selectBatchItem(i){
     if(i===batchStore.active)return;
-    if(state.mask&&batchStore.active>=0)await saveBatchInto(batchStore.active);
+    if(stateBelongsToActive())await saveBatchInto(batchStore.active);
     if(batchStore.has(i)){await restoreBatchItem(i);return;}
     batchStore.setActive(i);state.customFileName=false;
     await loadFile(batchFiles[i],i);syncTintSlider();
@@ -1172,7 +1289,7 @@
   async function processBatch(){if(batchBusy||batchFiles.length<2)return;batchBusy=true;$('batchProcessBtn').disabled=true;renderBatchQueue();
     const gen=batchGeneration;const files=batchFiles.slice();
     try{
-    if(state.mask&&batchStore.active>=0)await saveBatchInto(batchStore.active);
+    if(stateBelongsToActive())await saveBatchInto(batchStore.active);
     for(let i=0;i<files.length;i++){
       if(gen!==batchGeneration){setStatus('새 이미지 목록으로 교체되어 배치를 중단했습니다.');break;}
       const cached=batchStore.get(i);
@@ -1185,7 +1302,8 @@
         await loadFile(files[i],i);
         if(!state.file||!state.croppedCanvas)throw new Error('이미지 알파 또는 디코딩 오류');
         await processPipeline();
-        if(!state.mask)throw new Error(els.status.textContent||'결과를 만들지 못했습니다.');
+        if(!state.mask)throw new Error(els.status.textContent||'결과를 만들지 못되었습니다.');
+        state.maskSlot=i;
         if(gen===batchGeneration)await saveBatchInto(i);
       }catch(err){
         if(gen===batchGeneration)batchStore.put(i,{name:files[i].name,error:err&&err.message?err.message:String(err),file:files[i]});
@@ -1214,7 +1332,7 @@
   document.querySelectorAll('.layer-toggle').forEach(btn=>btn.addEventListener('click',()=>{const layer=btn.dataset.layer,key=layer==='art'?'showArt':layer==='white'?'showWhite':'showCut';state[key]=!state[key];if(layer==='white')els.whitePreview.checked=state.showWhite;btn.classList.toggle('active',state[key]);btn.setAttribute('aria-pressed',String(state[key]));btn.querySelector('.eye').textContent=state[key]?'◉':'○';render();}));
   els.fileInput.addEventListener('change',async e=>{const files=Array.from(e.target.files||[]);e.target.value='';if(!files.length)return;batchGeneration++;   // stop any running batch immediately
    withEditor(async()=>{batchFiles=files;batchStore.reset(files.length);batchStore.setActive(0);state.customFileName=false;renderBatchQueue();await loadFile(files[0],0);});});
-  els.processBtn.addEventListener('click',()=>withEditor(async()=>{await processPipeline();if(batchStore.active>=0&&batchFiles.length>1&&state.mask)await saveBatchInto(batchStore.active);}));
+  els.processBtn.addEventListener('click',()=>withEditor(async()=>{await processPipeline();state.maskSlot=batchFiles.length>1?batchStore.active:-1;if(batchStore.active>=0&&batchFiles.length>1&&state.mask)await saveBatchInto(batchStore.active);}));
   $('batchProcessBtn').addEventListener('click',()=>withEditor(processBatch));
   els.brushTool.addEventListener('click',()=>setTool('brush'));els.eraserTool.addEventListener('click',()=>setTool('eraser'));
   els.brushSize.addEventListener('input',()=>{els.brushSizeText.value=Number(els.brushSize.value).toFixed(1).replace(/\.0$/,'')+' mm';render();});
@@ -1269,18 +1387,20 @@
   $('nestFlipBtn')?.addEventListener('click',()=>rotatePlacement(180));
   $('nestDeleteBtn')?.addEventListener('click',deleteSelectedPlacement);
   $('nestResetBtn')?.addEventListener('click',resetNestingEdits);
+  $('nestCompareBtn')?.addEventListener('click',()=>withEditor(compareSheetSizes));
   $('basePlus')?.addEventListener('click',()=>{const i=$('extraBaseCount');if(!i)return;i.value=String(Math.min(200,(Number(i.value)||0)+1));markExtraBases();});
   $('baseMinus')?.addEventListener('click',()=>{const i=$('extraBaseCount');if(!i)return;i.value=String(Math.max(0,(Number(i.value)||0)-1));markExtraBases();});
   $('extraBaseCount')?.addEventListener('input',()=>{markExtraBases();});
   function markExtraBases(){const n=Number($('extraBaseCount')?.value)||0;const note=$('baseCountNote');if(note)note.textContent=n?`자동 베이스에 ${n}개 더 놓습니다`:'자동으로 채운 베이스에 더합니다';}
   markExtraBases();
-  const resetNestingPreview=()=>{if(lastNesting){lastNesting=null;nestSelection=null;updateNestButtons();$('nestingPreview')?.classList.add('hidden');$('nestEditStep')?.setAttribute('hidden','');}};
+  const resetNestingPreview=()=>{if(lastNesting){lastNesting=null;nestSelection=null;updateNestButtons();$('nestingPreview')?.classList.add('hidden');$('nestEditStep')?.setAttribute('hidden','');}if(lastCompare){lastCompare=null;$('nestCompareBox')?.setAttribute('hidden','');}};
   ['sheetW','sheetH','sheetGap'].forEach((id)=>$(id)?.addEventListener('input',resetNestingPreview));
   ['packOrder','packPrecision'].forEach((id)=>$(id)?.addEventListener('change',resetNestingPreview));
+  $('sheetAutoTurn')?.addEventListener('change',resetNestingPreview);
   $('packAbsorb')?.addEventListener('change',resetNestingPreview);
 
   // Test/bench hook: lets a harness pack the very items the UI would pack.
-  window.OutlineApp={collectNestingItems,nestingOptions,nestJobList,setNestQty,renderNestItemList};
+  window.OutlineApp={collectNestingItems,nestingOptions,nestJobList,setNestQty,renderNestItemList,compareSheetSizes,compareRank,packJobForSize};
 
   window.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();undo();}});
   for(const ev of ['dragenter','dragover'])els.dropZone.addEventListener(ev,e=>{e.preventDefault();els.dropZone.classList.add('dragover');});

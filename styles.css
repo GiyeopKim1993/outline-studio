@@ -30,6 +30,18 @@
    carrying the number of pieces the operator wants on the sheets. */
 .nest-item-list{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:4px;max-height:280px;overflow:auto}
 .nest-counts{display:flex;gap:8px;align-items:baseline}
+/* Sheet-size comparison: measured, not guessed — the recommended row wins on
+   unplaced pieces, then sheet count, then product coverage of the sheet. */
+.nest-compare{margin:8px 0 0;overflow:auto}
+.cmp-table{width:100%;border-collapse:collapse;font-size:9.5px;color:#4c5a70}
+.cmp-table th,.cmp-table td{border:1px solid #e3ecfa;padding:3px 5px;text-align:right;white-space:nowrap}
+.cmp-table th{background:#f7faff;color:#7b8aa0;font-weight:600;text-align:center}
+.cmp-table td:first-child,.cmp-table th:first-child{text-align:left}
+.cmp-row-best td{background:#f2fbf7;border-color:#cdeeda}
+.cmp-tag{display:inline-block;margin-left:4px;padding:0 3px;border:1px solid #dce6f5;border-radius:3px;background:#fff;color:#7b8aa0}
+.cmp-best{display:inline-block;margin-left:4px;padding:0 3px;border-radius:3px;background:#15976f;color:#fff}
+.cmp-applied{color:#15976f;font-weight:700}
+.cmp-note{margin:4px 0 0}
 .nest-item-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:6px;align-items:center;font-size:9.5px;color:#4c5a70;background:#f7faff;border:1px solid #e3ecfa;border-radius:6px;padding:4px 6px}
 .nest-item-row.qty-off{opacity:.5}
 .nest-item-row.err{background:#fff5f5;border-color:#f6d3d3;color:#c04545}
