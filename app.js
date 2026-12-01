@@ -872,8 +872,14 @@
     const turned=window.OutlineNesting.packSheets(items,{...opts,sheetWidthMm:opts.sheetHeightMm,sheetHeightMm:opts.sheetWidthMm});
     const a=jobScore(plain,opts.sheetWidthMm,opts.sheetHeightMm);
     const b=jobScore(turned,opts.sheetHeightMm,opts.sheetWidthMm);
-    const turnWins=b.unplaced<a.unplaced||b.sheets<a.sheets
-      ||(b.unplaced===a.unplaced&&b.sheets===a.sheets&&b.cov>=a.cov+TURN_COV_MARGIN);
+    // Lexicographic, like the comparison table: unplaced first, then sheets,
+    // then coverage. Comparing sheet counts on its own lets a turn that places
+    // NOTHING win, because an empty pack reports zero sheets - a 60x70 keyring
+    // sheet turned to 70x60 fits no 65 mm blank at all and was chosen over the
+    // typed frame that placed all six.
+    const turnWins=b.unplaced<a.unplaced
+      ||(b.unplaced===a.unplaced&&(b.sheets<a.sheets
+        ||(b.sheets===a.sheets&&b.cov>=a.cov+TURN_COV_MARGIN)));
     return turnWins?{packed:turned,turned:true,w:opts.sheetHeightMm,h:opts.sheetWidthMm}
       :{packed:plain,turned:false,w:opts.sheetWidthMm,h:opts.sheetHeightMm};
   }
@@ -995,7 +1001,17 @@
   let nestDrag = null;
   const NEST_PAD_MM = 0.6;
 
-  function nestingSheetRect() {
+  // The editor measures against the sheet it is drawing, never against the size
+  // inputs. An auto-turned job packs into the swapped frame, so the typed
+  // numbers stop describing what is on screen; the packer's own
+  // result.sheetWidthMm is the authority. Falling back to the inputs keeps the
+  // function usable before the first pack.
+  function nestingSheetRect(sheet) {
+    const s = sheet || selectionSheet() || activeSheet();
+    const r = s && s.result;
+    if (r && Number.isFinite(r.sheetWidthMm) && Number.isFinite(r.sheetHeightMm)) {
+      return { w: r.sheetWidthMm, h: r.sheetHeightMm };
+    }
     const opt = nestingOptions();
     return { w: opt.sheetWidthMm, h: opt.sheetHeightMm };
   }
@@ -1062,7 +1078,7 @@
   }
   function svgPointToMm(svg, evt) {
     const r = svg.getBoundingClientRect();
-    const w = nestingSheetRect().w;
+    const w = nestingSheetRect(sheetAt(Number(svg.dataset.sheet))).w;
     if (!r.width) return { x: 0, y: 0 };
     return { x: (evt.clientX - r.left) * (w / r.width), y: (evt.clientY - r.top) * (w / r.width) };
   }
@@ -1104,11 +1120,11 @@
     if (!nestDrag) return;
     evt.preventDefault();
     const svg = evt.currentTarget;
-    const mm = svgPointToMm(svg, evt);
-    const { w, h } = nestingSheetRect();
-    const dx = mm.x - nestDrag.start.x, dy = mm.y - nestDrag.start.y;
     const sheet = sheetAt(nestDrag.sheet);
     if (!sheet) return;
+    const mm = svgPointToMm(svg, evt);
+    const { w, h } = nestingSheetRect(sheet);
+    const dx = mm.x - nestDrag.start.x, dy = mm.y - nestDrag.start.y;
     const target = nestDrag.hit.kind === 'item'
       ? sheet.result.placements[nestDrag.hit.index]
       : sheet.result.bases[nestDrag.hit.index];
@@ -1132,8 +1148,9 @@
     if (step % 180 !== 0) {
       const w = p.widthMm, h = p.heightMm;
       p.widthMm = h; p.heightMm = w;
-      if (p.xMm + p.widthMm > nestingSheetRect().w) p.xMm = Math.max(0, nestingSheetRect().w - p.widthMm);
-      if (p.yMm + p.heightMm > nestingSheetRect().h) p.yMm = Math.max(0, nestingSheetRect().h - p.heightMm);
+      const rect = nestingSheetRect(selectionSheet());
+      if (p.xMm + p.widthMm > rect.w) p.xMm = Math.max(0, rect.w - p.widthMm);
+      if (p.yMm + p.heightMm > rect.h) p.yMm = Math.max(0, rect.h - p.heightMm);
     }
     refreshPlacementMatrix(p);
     markNestEdited(selectionSheet());
@@ -1163,7 +1180,7 @@
     return true;
   }
   function findBaseSpot(x, y, sheet) {
-    const { w, h } = nestingSheetRect();
+    const { w, h } = nestingSheetRect(sheet);
     if (baseSpotFree(x, y, sheet)) return { x, y };
     for (let r = 1; r <= 8; r++) {
       for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
@@ -1177,7 +1194,7 @@
   function addManualBase(mm) {
     const sheet = activeSheet();
     if (!sheet) return;
-    const { w, h } = nestingSheetRect();
+    const { w, h } = nestingSheetRect(sheet);
     const wanted = { x: Math.max(0, Math.min(w - 35, mm.x - 17.5)), y: Math.max(0, Math.min(h - 35, mm.y - 17.5)) };
     const spot = findBaseSpot(wanted.x, wanted.y, sheet);
     if (!spot) { toast('베이스를 놓을 빈 자리가 없습니다.'); return; }
@@ -1302,7 +1319,7 @@
         await loadFile(files[i],i);
         if(!state.file||!state.croppedCanvas)throw new Error('이미지 알파 또는 디코딩 오류');
         await processPipeline();
-        if(!state.mask)throw new Error(els.status.textContent||'결과를 만들지 못되었습니다.');
+        if(!state.mask)throw new Error(els.status.textContent||'결과를 만들지 못했습니다.');
         state.maskSlot=i;
         if(gen===batchGeneration)await saveBatchInto(i);
       }catch(err){
@@ -1393,14 +1410,14 @@
   $('extraBaseCount')?.addEventListener('input',()=>{markExtraBases();});
   function markExtraBases(){const n=Number($('extraBaseCount')?.value)||0;const note=$('baseCountNote');if(note)note.textContent=n?`자동 베이스에 ${n}개 더 놓습니다`:'자동으로 채운 베이스에 더합니다';}
   markExtraBases();
-  const resetNestingPreview=()=>{if(lastNesting){lastNesting=null;nestSelection=null;updateNestButtons();$('nestingPreview')?.classList.add('hidden');$('nestEditStep')?.setAttribute('hidden','');}if(lastCompare){lastCompare=null;$('nestCompareBox')?.setAttribute('hidden','');}};
+  const resetNestingPreview=()=>{if(lastNesting){lastNesting=null;nestSelection=null;updateNestButtons();$('nestingPreview')?.classList.add('hidden');$('nestEditStep')?.setAttribute('hidden','');}if(lastCompare){lastCompare=null;const cb=$('nestCompareBox');if(cb){cb.setAttribute('hidden','');cb.innerHTML='';}}};
   ['sheetW','sheetH','sheetGap'].forEach((id)=>$(id)?.addEventListener('input',resetNestingPreview));
   ['packOrder','packPrecision'].forEach((id)=>$(id)?.addEventListener('change',resetNestingPreview));
   $('sheetAutoTurn')?.addEventListener('change',resetNestingPreview);
   $('packAbsorb')?.addEventListener('change',resetNestingPreview);
 
   // Test/bench hook: lets a harness pack the very items the UI would pack.
-  window.OutlineApp={collectNestingItems,nestingOptions,nestJobList,setNestQty,renderNestItemList,compareSheetSizes,compareRank,packJobForSize};
+  window.OutlineApp={collectNestingItems,nestingOptions,nestJobList,setNestQty,renderNestItemList,compareSheetSizes,compareRank,packJobForSize,nestingSheetRect};
 
   window.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();undo();}});
   for(const ev of ['dragenter','dragover'])els.dropZone.addEventListener(ev,e=>{e.preventDefault();els.dropZone.classList.add('dragover');});

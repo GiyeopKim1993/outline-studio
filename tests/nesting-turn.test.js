@@ -75,3 +75,21 @@ test('the switch disables the turn', () => {
   doc.getElementById('sheetAutoTurn').dispatchEvent(new window.Event('change'));
   assert.equal(window.OutlineApp.nestingOptions().autoTurn, false);
 });
+
+test('a turn that places nothing never wins', () => {
+  const { window } = boot();
+  // 76x148 pieces with the landscape variants off: the typed 100x200 frame takes
+  // one per sheet, while the turned 200x100 frame is too short for any of them
+  // and comes back as an empty pack. An empty pack reports zero sheets, which
+  // read as "fewer sheets" and won, dropping the whole job.
+  const items = Array.from({ length: 6 }, (_, i) => piece(`p${i}`, 76, 148));
+  const job = window.OutlineApp.packJobForSize(items, {
+    ...OPTS, sheetWidthMm: 100, sheetHeightMm: 200, allowLandscape: false, autoTurn: true,
+  });
+  assert.equal(job.turned, false, 'the frame that places the pieces is kept');
+  assert.equal(job.w, 100);
+  assert.equal(job.h, 200);
+  assert.equal(job.packed.sheets.length, 6);
+  // Length, not deepEqual: the array comes from the jsdom realm.
+  assert.equal(job.packed.unplaced.length, 0);
+});
