@@ -4,8 +4,17 @@ const assert = require('node:assert/strict');
 global.ClipperLib = require('../vendor/clipper.js');
 global.CutVector = require('../cut-vector.js');
 const {
-  packNesting, nestingPreviewSvg, placementMatrix, polygonsOverlap, MARGIN_MM,
+  packNesting: packNestingRaw, nestingPreviewSvg, placementMatrix, polygonsOverlap, MARGIN_MM,
 } = require('../nesting.js');
+
+// The engine is shared by three sites and its own default is the safe one
+// ('hole-up': no rotation), because widening rotation by accident is the
+// irreversible mistake. This site's product is a standee, which may be turned,
+// and the site declares that in app.js. These tests exercise the engine
+// directly, so they declare the same policy here rather than inheriting a
+// default that belongs to another product.
+const SITE_ROT_POLICY = 'long-side';
+const packNesting = (items, opts = {}) => packNestingRaw(items, { rotPolicy: SITE_ROT_POLICY, ...opts });
 const { createBaseGeometry } = require('../nesting-geometry.js');
 
 // Artwork stub: pixel size = mm size * ppm, rectangular cut outline.

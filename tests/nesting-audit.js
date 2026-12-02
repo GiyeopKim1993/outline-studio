@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-const SRC = '/home/user/site-deploy/final-stage';
+const SRC = process.env.STAGE_DIR || require('node:path').join(__dirname, '..');
 
 function loadEngine(win = {}) {
   const files = ['nesting-geometry.js', 'nesting.js'];

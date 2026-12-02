@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SRC = process.env.STAGE_DIR || '/home/user/site-deploy/final-stage';
+const SRC = process.env.STAGE_DIR || require('node:path').join(__dirname, '..');
 const mod = { exports: {} };
 const win = {};
 win.self = win;
