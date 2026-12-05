@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SRC = process.env.STAGE_DIR || require('node:path').join(__dirname, '..');
+const SRC = '/home/user/site-deploy/final-stage';
 const win = {};
 // ClipperLib sniffs self/navigator at load time; give it a browser-shaped scope.
 win.self = win;

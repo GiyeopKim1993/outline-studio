@@ -20,7 +20,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { boot, fakeFile } = require('./harness.js');
 
-const SRC = process.env.STAGE_DIR || require('node:path').join(__dirname, '..');
+const SRC = process.env.STAGE_DIR || '/home/user/site-deploy/final-stage';
 
 // ---------------------------------------------------------------- engine layer
 const mod = { exports: {} };
